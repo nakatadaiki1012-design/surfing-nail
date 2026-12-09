@@ -914,7 +914,7 @@ requestAnimationFrame(() => setTimeout(() => {
   function updateAmbient() {
     if (!ac || !amb) return;
     const on = state === 'play' ? 1 : 0.35;
-    amb.sea.gain.setTargetAtTime((0.05 + 0.03 * Math.sin(T * 0.9) + bigAmt * 0.05) * on, ac.currentTime, 0.2);
+    amb.sea.gain.setTargetAtTime((0.05 + 0.03 * Math.sin(T * 0.9) + bigAmt * 0.05 + curlNear * 0.16) * on, ac.currentTime, 0.2);
     amb.wind.gain.setTargetAtTime(clamp((speed - 16) / 22, 0, 1) * 0.035 * on + (jumpY > 1 ? 0.02 : 0), ac.currentTime, 0.2);
   }
   function beep(f, dur, type = 'sine', vol = 0.12, slide = 1, delay = 0) {
@@ -1082,6 +1082,22 @@ requestAnimationFrame(() => setTimeout(() => {
       const f = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.013, 0.09, 10), skin); f.rotation.order = 'YXZ'; f.rotation.set(Math.PI / 2, yaw, 0); f.position.set(x, -0.03, z); fpArm.add(f); });
   })();
   fpArm.visible = false;
+  // THE BARREL: the lip of the wave pitching out over your head from the left. It reaches further ahead the closer the curl is.
+  const tube = (() => {
+    const segA = 28, segZ = 18, pos = [], col = [], idx = [];
+    const deep = new THREE.Color(0x0a4f66), light = new THREE.Color(0x2fb3c0), foam = new THREE.Color(0xf4fbff);
+    for (let j = 0; j <= segZ; j++) for (let i = 0; i <= segA; i++) {
+      const a = i / segA, ang = (135 - a * 130) * Math.PI / 180, z = -j / segZ;   // from where it leaves the face (a=0) round to the pitching lip (a=1)
+      const wob = Math.sin(j * 1.3 + i * 0.4) * 0.12;
+      pos.push(-14.5 + 5.5 * Math.cos(ang), 1 + 10 * Math.sin(ang) + wob, z);
+      const c = a > 0.9 ? foam : deep.clone().lerp(light, a * 0.8 + (j % 3 === 0 ? 0.08 : 0));
+      col.push(c.r, c.g, c.b);
+    }
+    for (let j = 0; j < segZ; j++) for (let i = 0; i < segA; i++) { const k = j * (segA + 1) + i; idx.push(k, k + 1, k + segA + 1, k + 1, k + segA + 2, k + segA + 1); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.9, side: THREE.DoubleSide, emissive: 0x06303c, emissiveIntensity: 0.6 }));
+    m.visible = false; m.position.z = 4; scene.add(m); return m;
+  })();
   const foodMeshes = {};
   FOODS.forEach(f => { foodMeshes[f.id] = foodModel(f.id); foodMeshes[f.id].traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); });
   surfer.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });   // she shades her own board and tray
@@ -1385,6 +1401,8 @@ requestAnimationFrame(() => setTimeout(() => {
   oneHand = false;
   try { oneHand = localStorage.getItem('surfdemae-mode2') === 'one'; } catch (e) {}
   let inZone = false, zoneT = 0, steadyTip = 0, steadyRun = 0, lastTrayA = 0, splashCool = 0;
+  let slopeLP = 0, waveDown = 0;
+  let curlGap = 34, tubeT = 0, lastFaceH = 0, curlNear = 0, caughtT = 0;   // the breaking curl chasing you from behind
   let wasCrooked = false, edgeT = 0, thrill = 0, thrillPeak = 0, gustDir = 0;
   let handTilt = 0, tc = 0.32, lean = 0, leanV = 0, graceT = 0, gustT = 3, teeterT = 0, slowMo = 1, slowBank = 0.7, beatT = 0;      // balance: how far the stack is leaning, and how fast
   const HAND_MAX = 0.38;     // how far the right hand can tip the tray (radians)
@@ -1420,7 +1438,7 @@ requestAnimationFrame(() => setTimeout(() => {
   }
   function resetGame() {
     clearEnts();
-    px = 0; vx = 0; jumpY = 0; vy = 0; speed = 18; lastVx = 0;
+    px = 0; vx = 0; jumpY = 0; vy = 0; speed = 18; lastVx = 0; curlGap = 34; tubeT = 0; lastFaceH = 0; caughtT = 0;
     score = 0; timeLeft = GAME_TIME; elapsed = 0; delivered = 0; clean = 0;
     mult = 1; maxMult = 1; chainT = 0; starsTotal = 0; orderIdx = 0; boost = 0; balT = 0;
     obsTimer = 6; coinTimer = 1.2; invuln = 0; shake = 0; sloshV = 0; trayA = 0; handTilt = 0; lean = 0; leanV = 0;
@@ -1747,6 +1765,34 @@ requestAnimationFrame(() => setTimeout(() => {
         mult = Math.min(5, mult + dt * 0.07); maxMult = Math.max(maxMult, mult); chainT = 5;
         boost += (8 - boost) * Math.min(1, dt * 0.9);      // the wave face is where the speed is
       } else boost = Math.max(0, boost - dt * 1.3);
+      // GRAVITY ON THE FACE: dropping down the wave turns height into speed, climbing it pays speed back
+      const faceH = wall(px);
+      if (jumpY === 0) speed = clamp(speed - (faceH - lastFaceH) * 1.1, 10, 40);
+      lastFaceH = faceH;
+      // THE CURL: the wave breaks behind you and chases you down the line. Out on the flats you are a little too slow for it;
+      // on the face (where the speed is) you pull away. Right in front of it, it pitches over your head: the tube.
+      const curlSpd = lerp(18, 28, clamp(elapsed / 100, 0, 1)) + 0.4;
+      curlGap = clamp(curlGap + (speed - curlSpd) * dt, 0, 40);
+      curlNear = clamp((14 - curlGap) / 14, 0, 1);
+      const inTube = curlGap < 9 && px < WALL_X + 1 && jumpY === 0;
+      if (inTube) {
+        tubeT += dt; rideAcc += dt * 60 * mult;
+        if (Math.random() < 0.6) emit(px + rand(-3, 1), waveH(px, 0) + rand(2, 7), rand(1, 4), rand(-1, 2), rand(-2, 1), -speed * 0.3, 0.6);   // spit and spray flying past
+        hint(`🌀 チューブライド中！ ${tubeT.toFixed(1)}秒`, 0.4);
+      } else if (tubeT > 0 && curlGap > 0) {
+        if (tubeT > 0.8) { const pts = Math.round(150 + tubeT * 140); pop(`チューブライド ${tubeT.toFixed(1)}秒！ +${gain(pts, 0.6)}`, '#9ff3d0'); sfx.perfect(); for (let i = 0; i < 40; i++) emit(px, waveH(px, 0) + 1, rand(-1, 1), rand(-3, 3), rand(2, 6), rand(-6, -2)); }
+        tubeT = 0;
+      }
+      if (!inTube && curlGap < 12 && curlGap > 0) hint('🌊 うしろから波が崩れてくる！ 左の斜面でスピードを');
+      if (curlGap <= 0) {
+        // the whitewater catches you: a shove and a shower, not the end of the run
+        curlGap = 30; caughtT = 0.8;
+        pop(tubeT > 0.8 ? 'チューブの中でのまれた…' : '波にのまれた！', '#ffd0dc'); tubeT = 0;
+        speed *= 0.7; sloshV += (Math.random() < 0.5 ? -1 : 1) * 0.42; shake = Math.max(shake, 0.5); breakChain(0.6, false);
+        for (let i = 0; i < 90; i++) emit(px + rand(-3, 3), waveH(px, 0) + rand(0, 2), rand(-1, 3), rand(-4, 4), rand(2, 8), rand(-8, 0));
+        beep(90, 0.7, 'sawtooth', 0.1, 0.5);
+      }
+      if (caughtT > 0) caughtT -= dt;
       {
         // combo timer runs down; carrying the food steadily keeps feeding it
         chainT -= dt; if (mult > 1) mult = Math.max(1, mult - dt * (chainT <= 0 ? 0.5 : 0.035));   // it always leaks a little: keep doing things
@@ -1755,7 +1801,16 @@ requestAnimationFrame(() => setTimeout(() => {
         carveT += dt; carveCool -= dt;
         if (jumpY === 0 && Math.abs(vx) > 7) {
           const sg = Math.sign(vx);
-          if (carveSign && sg !== carveSign && carveT < 1.3 && carveCool <= 0) { carveCool = 2; toast(`カットバック！ +${gain(60, 0.2)}`); for (let i = 0; i < 26; i++) emit(px, surfer.position.y + 0.2, rand(0, 1), -sg * rand(3, 8), rand(3, 7), rand(0, 3)); }
+          if (carveSign && sg !== carveSign && carveT < 1.3 && carveCool <= 0) {
+            carveCool = 1.4;
+            const high = px < WALL_X - 4.5, low = px > WALL_X - 3 && px < WALL_X + 4;
+            let name = 'カットバック', pts = 60, kick = 0.12;
+            if (sg > 0 && high) { name = px < LIP_X + 2 ? 'リッピング' : 'トップターン'; pts = px < LIP_X + 2 ? 160 : 110; kick = 0.24; }   // snapped back down off the top
+            else if (sg < 0 && low) { name = 'ボトムターン'; pts = 70; kick = 0.16; }                                                          // swung back up from the bottom
+            toast(`${name}！ +${gain(pts, 0.25)}`);
+            if (phase === 'deliver') sloshV += sg * kick;                 // the harder the turn, the harder the tray is shaken
+            for (let i = 0; i < (high ? 60 : 26); i++) emit(px, surfer.position.y + 0.2, rand(0, 1), -sg * rand(3, 8), rand(3, high ? 11 : 7), rand(0, 3));
+          }
           if (sg !== carveSign) { carveSign = sg; carveT = 0; } else carveT = Math.min(carveT, 0.4);
         }
         // (saving the pile from the edge is rewarded by the near-miss purse in the balance block)
@@ -1777,7 +1832,10 @@ requestAnimationFrame(() => setTimeout(() => {
     // The right hand tilts the tray (right thumb right = right side down). Tilt it into a push, level it against the wave.
     trayA += (trayIn - trayA) * Math.min(1, dt * 12);
     const dhxP = waveH(px + 0.5, 0) - waveH(px - 0.5, 0);
-    const waveDown = -Math.atan(dhxP) * 0.9 * 1.2;                                  // the slope under you (right side down = +); your arm already soaks up part of it
+    // a surfer stands upright on a steep face: legs take up a steady slope within half a second or so,
+    // so the tray only feels the slope CHANGING under you (dropping in, bottom turn, top turn), plus a little of the rest
+    slopeLP += (Math.atan(dhxP) * 0.9 - slopeLP) * Math.min(1, dt * 2.2);
+    waveDown = -(Math.atan(dhxP) * 0.9 - slopeLP * 0.85) * 1.2;                                  // the slope under you (right side down = +); your arm already soaks up part of it
     const inertia = -clamp(jumpY === 0 ? ax : 0, -45, 45) * 0.0095;                   // speeding up to the right leaves the pile leaning left
     const handWant = oneHand ? clamp(-waveDown * 0.75 - inertia * 0.55 - slideS.reduce((a, v) => a + v, 0) * 0.8, -HAND_MAX, HAND_MAX) : trayA * HAND_MAX;   // one hand: the arm levels the tray by itself, mostly
     handTilt += (handWant - handTilt) * Math.min(1, dt * 10);
@@ -1902,7 +1960,7 @@ requestAnimationFrame(() => setTimeout(() => {
     wipeT = Math.max(0, wipeT - dt);
     const wk = wipeT > 0 ? Math.sin((1 - wipeT / 1.0) * Math.PI) : 0;
     rider.rotation.y = Math.PI * 0.02;
-    rider.rotation.z = -vx * 0.03 - wk * 0.95;
+    rider.rotation.z = -vx * 0.03 - wk * 0.95 - slopeLP * 0.85;   // the body stays upright on the face; only fresh slope tips it
     rider.position.x = -wk * 0.35;
     if (wipeT > 0 && Math.random() < 0.6) emit(px + rand(-0.8, 0.8), sy + 0.2, rand(-0.5, 0.5), rand(-2, 2), rand(2, 5), rand(-1, 1));
     squat += ((crouch ? 1 : 0) - squat) * Math.min(1, dt * 12);
@@ -1912,7 +1970,8 @@ requestAnimationFrame(() => setTimeout(() => {
     surfer.visible = !(invuln > 0 && Math.floor(invuln * 12) % 2 === 0 && playing);
     const fp = state !== 'title';                                 // first person while playing
     tray.position.copy(fp ? (camera.aspect < 1 ? TRAY_FPN : TRAY_FP) : TRAY_TP); tray.scale.setScalar(fp ? (camera.aspect < 1 ? 0.55 : 0.62) : 1.3); fpArm.visible = fp;   // narrow screens: nearer the middle so it stays in view
-    tray.rotation.set(fp ? 0.32 : 0, 0, -handTilt);                            // the tray tips in your hand
+    tray.rotation.set(fp ? 0.32 : 0, 0, -handTilt);
+    { const reach = state === 'play' ? clamp((12 - curlGap) / 12, 0, 1) : 0; tube.visible = reach > 0.02; tube.scale.z = 4 + reach * 30; tube.material.opacity = 0.5 + reach * 0.45; }                            // the tray tips in your hand
     {
       const nSt = stackNodes.length, nn = lean / tc;
       const trayWorld = handTilt - (board.rotation.z + rider.rotation.z);   // how the tray is tipped against the horizon
@@ -2039,6 +2098,11 @@ requestAnimationFrame(() => setTimeout(() => {
       const eyeY = 0.08 + 1.62 * (1 - squat * 0.2) - (wipeT > 0 ? Math.sin((1 - wipeT) * Math.PI) * 0.6 : 0);
       camera.position.set(px + rand(-sh, sh) * 0.15, camY + jumpY + eyeY + rand(-sh, sh) * 0.15, 0.15);
       camera.rotation.set(-0.13 + Math.atan(dhz) * 0.2 - (jumpY > 0 ? 0.06 : 0), -vx * 0.012, Math.atan(dhx) * 0.15 - vx * 0.01 - wk * 0.3);   // a gentle sway only: no spinning view
+      // keep the tray where your eyes are, even leaning on a steep face: place it in view space, then hand it back to the body
+      camera.updateMatrixWorld(); surfer.updateMatrixWorld(true);
+      const narrowV = camera.aspect < 1;
+      _tw.set(narrowV ? 0.2 : 0.42, (narrowV ? -0.235 : -0.2) + Math.sin(T * 3) * 0.012 - squat * 0.05, narrowV ? -1.29 : -1.085).applyMatrix4(camera.matrixWorld);
+      tray.position.copy(rider.worldToLocal(_tw));
     }
 
     if (popTimer > 0) { popTimer -= dt; if (popTimer <= 0) showNextPop(); }
